@@ -56,6 +56,12 @@ const saleSchema = new mongoose.Schema(
     // quantity, totalAmount and amountPaid are what is left after returns. A fully returned line has quantity 0.
     quantity: { type: Number, required: true, min: 0 },
     unitPrice: { type: Number, required: true, min: 0 },
+    // Sold by the carton / bag / dozen (see utils/packs.js): quantity above is always in pieces, these say how it was sold.
+    // packQuantity packs of packName (packSize pieces each) at packPrice a pack. totalAmount is packQuantity x packPrice.
+    packName: { type: String, trim: true },
+    packSize: { type: Number, min: 1 },
+    packQuantity: { type: Number, min: 0 },
+    packPrice: { type: Number, min: 0 },
     totalAmount: { type: Number, required: true, min: 0 },
     amountPaid: { type: Number, required: true, default: 0 },
     paymentStatus: { type: String, enum: ['paid', 'partial', 'credit', 'returned'], default: 'paid' },

@@ -19,6 +19,7 @@ const SerialUnit = require('../models/SerialUnit');
 const { cleanSerialList } = require('../utils/serials');
 const { assertSerialsNew } = require('../utils/serialUnits');
 const { resolveShop, listShops, withShopStock, incRow, heldOutsideMain } = require('../utils/shopStock');
+const { cleanPacks } = require('../utils/packs');
 
 const EDITABLE_FIELDS = [
   'name',
@@ -56,6 +57,10 @@ function pickFields(body, user) {
   if (data.description !== undefined) {
     data.description = String(data.description || '').trim();
     if (data.description.length > 1000) throw httpError(400, 'The description can be at most 1000 characters');
+  }
+  if (data.packs !== undefined) data.packs = cleanPacks(data.packs, httpError);
+  if (data.baseUnit !== undefined) {
+    data.baseUnit = String(data.baseUnit || '').replace(/\s+/g, ' ').trim().slice(0, 20) || 'piece';
   }
   if (data.warrantyMonths !== undefined) {
     const months = data.warrantyMonths === '' || data.warrantyMonths === null ? 0 : Number(data.warrantyMonths);

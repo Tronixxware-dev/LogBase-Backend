@@ -16,6 +16,7 @@ const { cleanSerialList, readWarrantyMonths, addMonths } = require('../utils/ser
 const { claimForSale, undoClaim } = require('../utils/serialUnits');
 const { readTradeIn, swapAmounts } = require('../utils/swap');
 const { resolveShop, takeStock, takenRecord, restoreTaken, quantityInShop, applyShopFilter } = require('../utils/shopStock');
+const { findPack } = require('../utils/packs');
 
 // Everyone with "See all sales" / "See insights" sees every sale; anyone else only the ones they recorded.
 function seesAllSales(req) {
@@ -114,8 +115,8 @@ async function listSales(req, res, next) {
 
 // Reads one line of a sale from the request and checks it against the product's stock.
 async function prepareLine(businessId, raw, position, shop) {
-  const qty = Number(raw.quantity);
-  const price = Number(raw.unitPrice);
+  let qty = Number(raw.quantity);
+  let price = Number(raw.unitPrice);
   const label = `Item ${position}`;
 
   if (!raw.product || !Number.isFinite(qty) || qty <= 0 || raw.unitPrice == null || raw.unitPrice === '' || !Number.isFinite(price) || price < 0) {
@@ -124,6 +125,21 @@ async function prepareLine(businessId, raw, position, shop) {
 
   const product = await Product.findOne({ _id: raw.product, business: businessId, isActive: true });
   if (!product) throw httpError(404, `${label}: product not found`);
+
+  // Sold by the pack (carton, bag...)? Then quantity and unitPrice are per pack: stock is taken in pieces, the total is packs x pack price.
+  let pack = null;
+  if (raw.pack !== undefined && raw.pack !== null && String(raw.pack).trim() !== '') {
+    pack = findPack(product, raw.pack);
+    if (!pack) throw httpError(400, `${label}: ${product.name} is not sold by the ${String(raw.pack).trim()}`);
+    if (product.tracksSerials) throw httpError(400, `${label}: ${product.name} is tracked by IMEI / serial number, so it is sold one unit at a time`);
+    if (!Number.isInteger(qty)) throw httpError(400, `${label}: the number of ${pack.name}s must be a whole number`);
+  }
+  const packQty = pack ? qty : 0;
+  const packPrice = pack ? price : 0;
+  if (pack) {
+    qty = packQty * pack.unitsPerPack;
+    price = packPrice / pack.unitsPerPack;
+  }
 
   // Products with colours / sizes must say which one was sold.
   let variant = null;
@@ -139,7 +155,7 @@ async function prepareLine(businessId, raw, position, shop) {
   const available = await quantityInShop(businessId, product, variant, shop);
   if (available < qty) {
     const what = variant ? `${product.name} (${variantLabel(variant)})` : product.name;
-    throw httpError(400, `Not enough stock for ${what}. Only ${available} left.`);
+    throw httpError(400, `Not enough stock for ${what}. Only ${available} left${pack ? ` (${available} pieces)` : ''}.`);
   }
 
   // Tracked products (phones, laptops...): the sale must name every unit by its IMEI / serial number.
@@ -156,7 +172,20 @@ async function prepareLine(businessId, raw, position, shop) {
 
   const warrantyMonths = readWarrantyMonths(raw.warrantyMonths, product.warrantyMonths, label);
 
-  return { product, variant, qty, price, totalAmount: qty * price, serials, warrantyMonths };
+  const totalAmount = pack ? Math.round(packQty * packPrice * 100) / 100 : qty * price;
+  return {
+    product,
+    variant,
+    qty,
+    price,
+    totalAmount,
+    serials,
+    warrantyMonths,
+    packName: pack ? pack.name : undefined,
+    packSize: pack ? pack.unitsPerPack : undefined,
+    packQuantity: pack ? packQty : undefined,
+    packPrice: pack ? packPrice : undefined,
+  };
 }
 
 // The id the app gave this sale (see Sale.clientId). Optional: older versions of the app do not send one.
@@ -228,6 +257,7 @@ async function createSale(req, res, next) {
               variant: body.variant,
               quantity: body.quantity,
               unitPrice: body.unitPrice,
+              pack: body.pack,
               serials: body.serials,
               warrantyMonths: body.warrantyMonths,
             },
@@ -245,7 +275,7 @@ async function createSale(req, res, next) {
     const seen = new Set();
     for (let i = 0; i < rawItems.length; i += 1) {
       const line = await prepareLine(req.businessId, rawItems[i] || {}, i + 1, shop);
-      const key = `${line.product._id}|${line.variant ? line.variant._id : ''}`;
+      const key = `${line.product._id}|${line.variant ? line.variant._id : ''}|${line.packName || ''}`;
       if (seen.has(key)) {
         const what = line.variant ? `${line.product.name} (${variantLabel(line.variant)})` : line.product.name;
         throw httpError(400, `${what} is listed twice. Add its quantities together in one item.`);
@@ -368,6 +398,10 @@ async function createSale(req, res, next) {
         warrantyMonths: line.warrantyMonths,
         warrantyEndsAt: line.warrantyEndsAt,
         unitPrice: line.price,
+        packName: line.packName,
+        packSize: line.packSize,
+        packQuantity: line.packQuantity,
+        packPrice: line.packPrice,
         totalAmount: line.totalAmount,
         amountPaid: linePaid,
         paymentStatus: linePaid >= line.totalAmount ? 'paid' : linePaid > 0 ? 'partial' : 'credit',

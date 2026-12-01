@@ -6,7 +6,7 @@ const { cloudinary } = require('../config/cloudinary');
 const mailer = require('../utils/mailer');
 const { httpError } = require('../utils/httpError');
 const { logActivity } = require('../utils/audit');
-const { assertCanAddStaff, getSubscription } = require('../utils/billing');
+const { assertCanAddStaff, getSubscription, startTrial } = require('../utils/billing');
 const Subscription = require('../models/Subscription');
 const { checkPassword } = require('../utils/passwordPolicy');
 const { isSuperAdminEmail } = require('../utils/superAdmin');
@@ -104,9 +104,17 @@ async function registerBusiness(req, res, next) {
     const business = await Business.create({ name: businessName, email: businessEmail, businessType });
     if (referrer) await attachReferral(business._id, referrer);
 
-    // the new business starts on the Free plan; remember which plan it picked (a paid pick may try the app first, then pays)
+    // the new business starts on the Free plan; remember which plan it picked. A paid pick (Starter or Business) gets
+    // 30 days of that plan free, with its full limits. When the days are over it is on the Free plan until it pays.
     await getSubscription(business._id);
     await Subscription.updateOne({ business: business._id }, { $set: { chosenPlan, chosenInterval } });
+    if (chosenPlan !== 'free') {
+      try {
+        await startTrial(business._id, chosenPlan, chosenInterval);
+      } catch (err) {
+        console.error('Could not start the free trial at sign-up:', err.message); // the business is created either way, on the Free plan
+      }
+    }
 
     const passwordHash = await bcrypt.hash(password, 10);
     const owner = await User.create({

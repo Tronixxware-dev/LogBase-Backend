@@ -6,8 +6,8 @@ const paystack = require('../utils/paystack');
 const googlePlay = require('../utils/googlePlay');
 const { httpError } = require('../utils/httpError');
 const { logActivity } = require('../utils/audit');
-const { getSubscription, describeSubscription, entitlements, settlePayment, unitsInStock, PLAN_ORDER } = require('../utils/billing');
-const { PLANS, PAID_PLANS, INTERVALS, TRIAL_DAYS, CURRENCY, priceOf, GOOGLE_PRODUCTS } = require('../config/plans');
+const { getSubscription, describeSubscription, entitlements, settlePayment, unitsInStock, trialEligible, startTrial, PLAN_ORDER } = require('../utils/billing');
+const { PLANS, PAID_PLANS, INTERVALS, NEW_TRIAL_DAYS, CURRENCY, priceOf, GOOGLE_PRODUCTS } = require('../config/plans');
 
 function naira(kobo) {
   return Math.round(kobo) / 100;
@@ -96,9 +96,28 @@ async function getBilling(req, res, next) {
       google: googleView(sub, req.businessId),
       usage: { stocks, staff },
       plans: publicPlans(),
-      trialDays: TRIAL_DAYS,
+      trialDays: NEW_TRIAL_DAYS,
+      // true while the business may still start its free 30-day trial of Starter or Business (once per business)
+      trialEligible: trialEligible(sub),
       payments: payments.map(paymentView),
     });
+  } catch (err) {
+    next(err);
+  }
+}
+
+// POST /api/billing/start-trial   body: { plan: 'starter' | 'business', interval?: 'monthly' | 'yearly' }
+// Starts the free 30-day trial of the plan, with that plan's full limits. Once per business; no card needed.
+async function startFreeTrial(req, res, next) {
+  try {
+    const plan = req.body && req.body.plan;
+    const interval = req.body && req.body.interval === 'yearly' ? 'yearly' : 'monthly';
+    if (!PAID_PLANS.includes(plan)) throw httpError(400, 'Choose the Starter or Business plan');
+    const current = await getSubscription(req.businessId);
+    if (googleView(current, req.businessId).managed) throw httpError(409, 'Your plan was bought in the Android app, so there is nothing to try.');
+    const sub = await startTrial(req.businessId, plan, interval);
+    await logActivity(req, { action: 'billing.trial', summary: `Started the free ${NEW_TRIAL_DAYS}-day trial of the ${PLANS[plan].name} plan` }).catch(() => {});
+    res.json({ message: `Your ${NEW_TRIAL_DAYS}-day free trial of the ${PLANS[plan].name} plan has started.`, subscription: await describeSubscription(sub) });
   } catch (err) {
     next(err);
   }
@@ -346,4 +365,4 @@ async function removeCard(req, res, next) {
   }
 }
 
-module.exports = { getBilling, checkout, verify, webhook, publicPlans, setAutoRenew, removeCard, googleVerify, googleNotifications };
+module.exports = { getBilling, startFreeTrial, checkout, verify, webhook, publicPlans, setAutoRenew, removeCard, googleVerify, googleNotifications };

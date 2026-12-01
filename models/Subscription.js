@@ -5,14 +5,15 @@ const mongoose = require('mongoose');
 const subscriptionSchema = new mongoose.Schema(
   {
     business: { type: mongoose.Schema.Types.ObjectId, ref: 'Business', required: true, unique: true },
-    // 'trialing': on a free trial that was given before trials were removed (until trialEndsAt). 'active': has paid (until currentPeriodEnd).
+    // 'trialing': on a free trial of `plan` (until trialEndsAt). 'active': has paid (until currentPeriodEnd).
     // A business on the Free plan is 'trialing' with a trialEndsAt that has already passed (new businesses are created like that).
     status: { type: String, enum: ['trialing', 'active'], default: 'trialing' },
     plan: { type: String, enum: ['free', 'starter', 'business'], default: 'business' },
     interval: { type: String, enum: ['monthly', 'yearly'], default: 'monthly' },
     trialEndsAt: { type: Date },
-    // The plan the business picked when it signed up ('free' | 'starter' | 'business'). A business that picked a paid plan
-    // and has not paid yet is in the "try it first" preview (see entitlementsFor in utils/billing.js). Older businesses have none.
+    // When the business started its free NEW_TRIAL_DAYS-day trial of a paid plan (utils/billing.js startTrial). A business gets this once.
+    trialStartedAt: { type: Date },
+    // The plan the business picked when it signed up ('free' | 'starter' | 'business'): the plan its free trial is of. Older businesses have none.
     chosenPlan: { type: String, enum: ['free', 'starter', 'business'] },
     chosenInterval: { type: String, enum: ['monthly', 'yearly'] },
     // A laundromat's trial also ends after this many laundry orders. Empty = the standard number (LAUNDRY_TRIAL_ORDERS);

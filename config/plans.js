@@ -10,11 +10,14 @@
 // Change the number here and nowhere else.
 const FREE_MONTHLY_ORDERS = 30;
 
-// A new business picks a plan BEFORE it signs up. Someone who picks Starter or Business may try the app first: until the first
-// payment they can put PREVIEW_UNITS units in stock (a laundromat or tailor: PREVIEW_ORDERS orders) and have the staff accounts of the plan they picked, and must pay for the plan
-// they picked to add more. Someone who picks Free just has the Free plan. Once a business has paid, this no longer applies.
-const PREVIEW_UNITS = 7;
-const PREVIEW_ORDERS = 7;
+// The Free plan holds this many UNITS in stock at one time (every unit of every product). Change it here and nowhere else.
+const FREE_UNITS = 30;
+
+// A new business picks a plan BEFORE it signs up. Someone who picks Starter or Business gets NEW_TRIAL_DAYS days of the plan they
+// picked, free, with that plan's full limits and features (no card needed). When the days are over the business is on the Free
+// plan until it pays. Someone who picks Free just has the Free plan, and can still start the 30 days of a paid plan later from the
+// Billing page, once. Change the number of days here and nowhere else.
+const NEW_TRIAL_DAYS = 30;
 
 const PLANS = {
   free: {
@@ -24,7 +27,7 @@ const PLANS = {
     monthly: 0,
     yearly: 0,
     // orders: only laundromats and tailors use it (they hold no stock); every other business uses stocks
-    limits: { staff: 0, stocks: 7, orders: FREE_MONTHLY_ORDERS },
+    limits: { staff: 0, stocks: FREE_UNITS, orders: FREE_MONTHLY_ORDERS },
     features: { activityLog: false },
   },
   starter: {
@@ -94,4 +97,4 @@ function priceOf(plan, interval) {
   return p[interval];
 }
 
-module.exports = { PREVIEW_UNITS, PREVIEW_ORDERS, PLANS, PLAN_ORDER, PAID_PLANS, INTERVALS, TRIAL_PLAN, TRIAL_DAYS, NO_TRIAL_FROM, LAUNDRY_TRIAL_ORDERS, FREE_MONTHLY_ORDERS, CURRENCY, priceOf, GOOGLE_PACKAGE, GOOGLE_PRODUCTS };
+module.exports = { FREE_UNITS, NEW_TRIAL_DAYS, PLANS, PLAN_ORDER, PAID_PLANS, INTERVALS, TRIAL_PLAN, TRIAL_DAYS, NO_TRIAL_FROM, LAUNDRY_TRIAL_ORDERS, FREE_MONTHLY_ORDERS, CURRENCY, priceOf, GOOGLE_PACKAGE, GOOGLE_PRODUCTS };

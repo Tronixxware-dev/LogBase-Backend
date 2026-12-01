@@ -12,7 +12,7 @@ const TailorOrder = require('../models/TailorOrder');
 const paystack = require('./paystack');
 const { recordCommission } = require('./referrals');
 const { httpError } = require('./httpError');
-const { PLANS, PLAN_ORDER, PAID_PLANS, PREVIEW_UNITS, PREVIEW_ORDERS, TRIAL_PLAN, TRIAL_DAYS, NO_TRIAL_FROM, LAUNDRY_TRIAL_ORDERS, FREE_MONTHLY_ORDERS } = require('../config/plans');
+const { PLANS, PLAN_ORDER, PAID_PLANS, NEW_TRIAL_DAYS, TRIAL_PLAN, TRIAL_DAYS, NO_TRIAL_FROM, LAUNDRY_TRIAL_ORDERS, FREE_MONTHLY_ORDERS } = require('../config/plans');
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -37,6 +37,48 @@ function periodMonths(interval) {
 // (An older business with no subscription record yet still gets the trial it was promised.)
 function startsOnFree(business) {
   return Boolean(business && business.createdAt) && new Date(business.createdAt).getTime() >= NO_TRIAL_FROM.getTime();
+}
+
+// The plan a running trial is of: the plan stored on the subscription (Starter or Business). A trial given before 30-day trials
+// existed is stored as Business; a Free record can never be "trialing" with days left, but if it is, treat it as the old Business trial.
+function trialPlanOf(sub) {
+  return PAID_PLANS.includes(sub.plan) ? sub.plan : TRIAL_PLAN;
+}
+
+// May this business start the free NEW_TRIAL_DAYS-day trial of a paid plan? Once per business: never one before, never paid,
+// no trial running now, and not a business that already had the old 14-day trial (its record is a paid plan with a trial date).
+function trialEligible(sub, now = new Date()) {
+  if (!sub) return false;
+  if (sub.trialStartedAt || sub.lastPaymentAt) return false;
+  if (sub.status === 'active') return false;
+  if (sub.trialEndsAt && new Date(sub.trialEndsAt).getTime() > now.getTime()) return false; // a trial is running
+  if (sub.plan !== 'free' && sub.trialEndsAt) return false; // the old 14-day trial was used
+  return true;
+}
+
+// Starts NEW_TRIAL_DAYS days of the plan, free, with that plan's full limits. Once per business (the filter makes two requests
+// at once start only one). Used at sign-up and by the Billing page's "Start free trial" button.
+async function startTrial(businessId, plan, interval = 'monthly', now = new Date()) {
+  if (!PAID_PLANS.includes(plan)) throw httpError(400, 'Choose the Starter or Business plan');
+  const sub = await getSubscription(businessId, now);
+  if (!trialEligible(sub, now)) throw httpError(409, 'Your free trial has already been used. You can pay for a plan on this page whenever you are ready.');
+  const updated = await Subscription.findOneAndUpdate(
+    { _id: sub._id, trialStartedAt: { $exists: false }, lastPaymentAt: { $exists: false }, status: 'trialing' },
+    {
+      $set: {
+        status: 'trialing',
+        plan,
+        interval: interval === 'yearly' ? 'yearly' : 'monthly',
+        trialEndsAt: addDays(now, NEW_TRIAL_DAYS),
+        trialStartedAt: now,
+        chosenPlan: plan,
+        chosenInterval: interval === 'yearly' ? 'yearly' : 'monthly',
+      },
+    },
+    { new: true }
+  );
+  if (!updated) throw httpError(409, 'Your free trial has already been used. You can pay for a plan on this page whenever you are ready.');
+  return updated;
 }
 
 // The business's subscription. A business that has none yet is created now: on the Free plan if it is new, or with the
@@ -108,12 +150,13 @@ function orderUsage(business, sub, monthOrders) {
 
 // What the business gets right now:
 //   state 'active'      paid, period not over
-//   state 'trialing'    free trial not over (Business features)
+//   state 'trialing'    free trial not over (the features and limits of the plan being tried: sub.plan)
 //   state 'expired'     paid period is over -> Free
 //   state 'trial_ended' nothing is paid and no trial is running -> the Free plan (every new business is here; it is also where a
 //                       trial that ran out lands; trialEndedBy says whether the days or the orders ran out)
-// `usage` (from orderUsage) is only given for a laundromat or tailor business; with it a trial also ends at orderLimit orders,
-// and the Free plan allows FREE_MONTHLY_ORDERS orders a month (usage.monthOrders says how many it has taken).
+// `usage` (from orderUsage) is only given for a laundromat or tailor business; with it an OLD trial (one given before the
+// 30-day trials, which has no trialStartedAt) also ends at orderLimit orders. The 30-day trial of a plan is not counted in orders.
+// The Free plan allows FREE_MONTHLY_ORDERS orders a month (usage.monthOrders says how many it has taken).
 function entitlementsFor(sub, now = new Date(), usage) {
   const t = now.getTime();
   let plan = 'free';
@@ -121,13 +164,13 @@ function entitlementsFor(sub, now = new Date(), usage) {
   let trialEndedBy = null;
 
   const trialDaysLeft = sub.status === 'trialing' && sub.trialEndsAt && new Date(sub.trialEndsAt).getTime() > t;
-  const trialOrdersUsedUp = Boolean(usage) && usage.orders >= usage.orderLimit;
+  const trialOrdersUsedUp = Boolean(usage) && !sub.trialStartedAt && usage.orders >= usage.orderLimit;
 
   if (sub.status === 'active' && sub.currentPeriodEnd && new Date(sub.currentPeriodEnd).getTime() > t) {
     plan = sub.plan;
     state = 'active';
   } else if (trialDaysLeft && !trialOrdersUsedUp) {
-    plan = TRIAL_PLAN;
+    plan = trialPlanOf(sub);
     state = 'trialing';
   } else if (sub.status === 'active') {
     state = 'expired';
@@ -138,10 +181,7 @@ function entitlementsFor(sub, now = new Date(), usage) {
   }
 
   const def = PLANS[plan];
-  // "Try it first": picked Starter or Business when signing up and has never paid. Until then only a few units (or orders) fit.
-  const preview = plan === 'free' && state === 'trial_ended' && !sub.lastPaymentAt && PAID_PLANS.includes(sub.chosenPlan);
-  // the test gives a few units AND the staff accounts of the plan they picked (Starter 3, Business unlimited), so they can try the team features too
-  const limits = preview ? { ...def.limits, stocks: PREVIEW_UNITS, staff: PLANS[sub.chosenPlan].limits.staff } : def.limits;
+  const limits = def.limits;
   const end = state === 'active' ? sub.currentPeriodEnd : state === 'trialing' ? sub.trialEndsAt : null;
   // a laundromat or tailor on the Free plan (or whose paid plan ran out) may take a limited number of orders each month
   const freeTier = state !== 'active' && state !== 'trialing';
@@ -152,10 +192,12 @@ function entitlementsFor(sub, now = new Date(), usage) {
     state,
     limits,
     features: def.features,
-    // set only during the preview: the plan the business picked and how much it may try before paying
-    preview: preview
-      ? { plan: sub.chosenPlan, planName: PLANS[sub.chosenPlan].name, interval: sub.chosenInterval || 'monthly', units: PREVIEW_UNITS, orders: PREVIEW_ORDERS }
-      : null,
+    // the old "try it first with a few units" test is gone (the 30-day trial replaced it); kept as null so older apps do not break
+    preview: null,
+    // the plan the business picked when it signed up (what a trial or a payment is for)
+    chosenPlan: sub.chosenPlan || null,
+    // true once the business has started its free 30-day trial (it gets one)
+    trialUsed: Boolean(sub.trialStartedAt),
     interval: sub.interval,
     trialEndsAt: sub.trialEndsAt || null,
     currentPeriodEnd: sub.currentPeriodEnd || null,
@@ -165,13 +207,13 @@ function entitlementsFor(sub, now = new Date(), usage) {
     lastPaidPlan: sub.status === 'active' ? sub.plan : null,
     // laundromats and tailors only: how many orders the trial allows and how many have been taken (null for every other business)
     trialEndedBy,
-    trialOrders: usage && sub.status === 'trialing' && !preview ? { used: usage.orders, limit: usage.orderLimit } : null,
+    trialOrders: usage && sub.status === 'trialing' && !sub.trialStartedAt ? { used: usage.orders, limit: usage.orderLimit } : null,
     // what the orders are called for this business ("laundry orders", "tailoring orders"); null for every other business
     orderNoun: usage ? usage.noun || 'orders' : null,
     // laundromats and tailors only: on the Free plan, how many orders were taken this month and how many the month allows
-    freeOrders: usage && freeTier ? (preview ? { used: usage.orders, limit: PREVIEW_ORDERS } : { used: monthOrders === null ? 0 : monthOrders, limit: FREE_MONTHLY_ORDERS }) : null,
+    freeOrders: usage && freeTier ? { used: monthOrders === null ? 0 : monthOrders, limit: FREE_MONTHLY_ORDERS } : null,
     // laundromats and tailors only: true when new orders are refused (the month's free orders are used up on the Free plan)
-    ordersBlocked: Boolean(usage) && freeTier && (preview ? usage.orders >= PREVIEW_ORDERS : monthOrders !== null && monthOrders >= FREE_MONTHLY_ORDERS),
+    ordersBlocked: Boolean(usage) && freeTier && monthOrders !== null && monthOrders >= FREE_MONTHLY_ORDERS,
   };
 }
 
@@ -217,10 +259,6 @@ async function assertRoomForUnits(businessId, adding) {
   if (limit == null) return;
   const used = await unitsInStock(businessId);
   if (used + extra <= limit) return;
-  if (ent.preview) {
-    // the free test is used up: the plan they picked has to be paid for
-    throw httpError(402, `You have used your ${unitsText(limit)}-unit test. Pay for the ${ent.preview.planName} plan you chose on mylogbase.com to add more stock. Everything you added stays here and selling still works.`);
-  }
   const holds = `Your ${ent.planName} plan holds up to ${unitsText(limit)} units in stock`;
   const tail = 'Upgrade your plan on the Billing page to add more stock.';
   if (used >= limit) {
@@ -233,13 +271,13 @@ async function assertCanAddStaff(businessId) {
   const ent = await entitlements(businessId);
   const limit = ent.limits.staff;
   if (limit == null) return;
-  const planName = ent.preview ? ent.preview.planName : ent.planName;
+  const planName = ent.planName;
   if (limit === 0) {
     throw httpError(402, `The ${ent.planName} plan does not include staff accounts. Upgrade your plan on the Billing page to add staff.`);
   }
   const count = await User.countDocuments({ business: businessId, role: 'staff', isActive: true });
   if (count >= limit) {
-    throw httpError(402, `Your ${planName} plan allows up to ${limit} staff. ${ent.preview ? `Pay for the ${planName} plan` : 'Upgrade your plan'} on the Billing page to add more.`);
+    throw httpError(402, `Your ${planName} plan allows up to ${limit} staff. Upgrade your plan on the Billing page to add more.`);
   }
 }
 
@@ -254,10 +292,6 @@ async function assertCanAddOrder(businessId) {
   const now = new Date();
   const ent = entitlementsFor(sub, now, orderUsage(business, sub));
   if (ent.state === 'active' || ent.state === 'trialing') return;
-  if (ent.preview) {
-    if (ent.freeOrders.used < PREVIEW_ORDERS) return;
-    throw httpError(402, `You have used your ${PREVIEW_ORDERS}-order test. Pay for the ${ent.preview.planName} plan you chose on mylogbase.com to take more orders. Your existing orders stay here and you can keep working on them.`);
-  }
   const used = await ordersThisMonth(business, now);
   if (used < FREE_MONTHLY_ORDERS) return;
   const keep = 'Your existing orders stay here and you can keep working on them.';
@@ -406,6 +440,8 @@ module.exports = {
   entitlementsFor,
   describeSubscription,
   startsOnFree,
+  trialEligible,
+  startTrial,
   ordersThisMonth,
   orderUsage,
   assertCanAddOrder,

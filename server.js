@@ -24,6 +24,11 @@ const notificationRoutes = require('./routes/notificationRoutes');
 const activityRoutes = require('./routes/activityRoutes');
 const billingRoutes = require('./routes/billingRoutes');
 const expenseRoutes = require('./routes/expenseRoutes');
+const taxRoutes = require('./routes/taxRoutes');
+const policyRoutes = require('./routes/policyRoutes');
+const claimRoutes = require('./routes/claimRoutes');
+const reportRoutes = require('./routes/reportRoutes');
+const publicReportRoutes = require('./routes/publicReportRoutes');
 const importRoutes = require('./routes/importRoutes');
 const serialRoutes = require('./routes/serialRoutes');
 const adminRoutes = require('./routes/adminRoutes');
@@ -102,6 +107,11 @@ app.use('/api/notifications', notificationRoutes); // the bell: alerts and who w
 app.use('/api/activity', activityRoutes);
 app.use('/api/billing', billingRoutes);
 app.use('/api/expenses', expenseRoutes);
+app.use('/api/tax', taxRoutes); // tax and cash records: period summary, daily cash count, spreadsheet export
+app.use('/api/policies', policyRoutes); // insurance policies, renewals, papers
+app.use('/api/claims', claimRoutes); // insurance claims
+app.use('/api/report', reportRoutes); // Business Record Report: preview and consent links (owner only)
+app.use('/api/public/report', publicReportRoutes); // the shared report, opened with its link (no sign-in)
 app.use('/api/import', importRoutes);
 app.use('/api/serials', serialRoutes);
 app.use('/api/referral', referralRoutes); // a referrer's own code, referrals and earnings

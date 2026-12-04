@@ -126,4 +126,23 @@ const logoUpload = multer({
   fileFilter: imageOnly,
 });
 
-module.exports = { cloudinary, upload, saleUpload, purchaseUpload, jobUpload, avatarUpload, coverUpload, logoUpload };
+// Policy and claim papers: pictures or PDFs, kept as they are (no resizing), at most 10 MB each
+function imageOrPdf(req, file, cb) {
+  if (/^image\/(jpeg|png|webp)$/.test(file.mimetype) || file.mimetype === 'application/pdf') return cb(null, true);
+  const err = new Error('Choose a JPG, PNG, WebP or PDF file');
+  err.statusCode = 400;
+  cb(err);
+}
+
+const paperStorage = new CloudinaryStorage({
+  cloudinary,
+  params: {
+    folder: 'logbase/policy-papers',
+    resource_type: 'auto',
+    allowed_formats: ['jpg', 'jpeg', 'png', 'webp', 'pdf'],
+  },
+});
+
+const paperUpload = multer({ storage: paperStorage, limits: { fileSize: 10 * 1024 * 1024, files: 5 }, fileFilter: imageOrPdf });
+
+module.exports = { cloudinary, upload, saleUpload, purchaseUpload, jobUpload, avatarUpload, coverUpload, logoUpload, paperUpload };

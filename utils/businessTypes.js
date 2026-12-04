@@ -7,6 +7,7 @@ const BUSINESS_TYPES = [
   { key: 'laundromat', label: 'Laundromat' },
   { key: 'repair', label: 'Repair workshop' },
   { key: 'tailor', label: 'Tailor / fashion designer' },
+  { key: 'insurance', label: 'Insurance agency / company' },
 ];
 
 const BUSINESS_TYPE_KEYS = BUSINESS_TYPES.map((t) => t.key);

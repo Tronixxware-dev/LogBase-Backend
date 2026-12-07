@@ -1,6 +1,8 @@
 const express = require('express');
 const {
   overview,
+  workedItems,
+  workedItemDetail,
   listItems,
   createItem,
   updateItem,
@@ -33,6 +35,10 @@ router.delete('/items/:id', requireRole('owner'), deleteItem);
 
 // today at a glance, the charts and the orders that need attention (before /:id)
 router.get('/overview', readLaundry, overview);
+
+// every clothing item and how many pieces were worked on, and one item opened up: the owner only (before /:id)
+router.get('/worked', requireRole('owner'), workedItems);
+router.get('/worked/:key', requireRole('owner'), workedItemDetail);
 
 router.get('/', readLaundry, listOrders);
 router.post('/', writeLaundry, createOrder);

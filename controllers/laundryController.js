@@ -482,6 +482,12 @@ const dayKey = (d) => new Date(d).toLocaleDateString('en-CA', { timeZone: TIME_Z
 // whole days between two day keys (b minus a)
 const daysBetween = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000);
 
+// Which group a piece of clothing counts in on the Overview: shirts, trousers, or everything else.
+// It goes by the words in the item's name ("Polo", "T-shirt" and "Shirt" are shirts; "Jean", "Shorts" and "Trouser" are trousers).
+const SHIRT_WORDS = /shirt|polo|round\s*neck|\btees?\b|blouse|\btops?\b|singlet|vest|sweater|hoodie|jersey/i;
+const TROUSER_WORDS = /trouser|jeans?\b|\bshorts?\b|chino|\bpants?\b|legging|jogger|slacks?\b/i;
+const garmentGroup = (name) => (SHIRT_WORDS.test(name) ? 'shirts' : TROUSER_WORDS.test(name) ? 'trousers' : 'other');
+
 // GET /api/laundry/overview
 // Today at a glance, the last 30 days, and the orders that need a person's attention. Money is sent only to those who see insights.
 async function overview(req, res, next) {
@@ -505,6 +511,10 @@ async function overview(req, res, next) {
     for (let i = OVERVIEW_DAYS - 1; i >= 0; i -= 1) keys.push(dayKey(new Date(now.getTime() - i * 86400000)));
     const daily = new Map(keys.map((k) => [k, { date: k, orders: 0, collected: 0 }]));
     const itemTotals = new Map();
+    // pieces the shop has worked on (washing started or done, so not orders that are only received), by group
+    const weekStart = keys[Math.max(keys.length - 7, 0)];
+    const emptyWork = () => ({ shirts: 0, trousers: 0, other: 0, otherItems: new Map() });
+    const worked = { today: emptyWork(), week: emptyWork(), month: emptyWork() };
     const byStatus = { received: 0, processing: 0, ready: 0, out_for_delivery: 0, collected: 0 };
 
     const tiles = {
@@ -548,6 +558,16 @@ async function overview(req, res, next) {
           const row = itemTotals.get(k) || { name, pieces: 0 };
           row.pieces += l.quantity || 0;
           itemTotals.set(k, row);
+          if (o.status !== 'received') {
+            const group = garmentGroup(name);
+            const ranges = [worked.month];
+            if (inKey >= weekStart) ranges.push(worked.week);
+            if (inKey === today) ranges.push(worked.today);
+            for (const w of ranges) {
+              w[group] += l.quantity || 0;
+              if (group === 'other') w.otherItems.set(name, (w.otherItems.get(name) || 0) + (l.quantity || 0));
+            }
+          }
         }
       }
 
@@ -599,6 +619,17 @@ async function overview(req, res, next) {
       byStatus,
       daily: keys.map((k) => daily.get(k)),
       busiestItems,
+      worked: Object.fromEntries(
+        Object.entries(worked).map(([range, w]) => [
+          range,
+          {
+            shirts: w.shirts,
+            trousers: w.trousers,
+            other: w.other,
+            otherItems: [...w.otherItems.entries()].map(([name, pieces]) => ({ name, pieces })).sort((a, b) => b.pieces - a.pieces || a.name.localeCompare(b.name)).slice(0, 6),
+          },
+        ])
+      ),
       attention: attention.slice(0, 15),
       attentionCount: attention.length,
       seesMoney,
@@ -609,6 +640,137 @@ async function overview(req, res, next) {
       for (const d of out.daily) delete d.collected;
     }
     res.json(out);
+  } catch (err) {
+    next(err);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Items worked on (the owner's list of every clothing item)           */
+/* ------------------------------------------------------------------ */
+
+const WORKED_RANGE_DAYS = { today: 1, week: 7, month: 30 };
+const WORKED_ORDER_LIMIT = 5000;
+
+// The orders whose pieces count as "worked on" (washing started or done, so not orders that are only received), for a period:
+// today, the last 7 days, the last 30 days, or all of them.
+async function loadWorkedOrders(req, range) {
+  const now = new Date();
+  const days = WORKED_RANGE_DAYS[range];
+  const scope = { business: req.businessId, status: { $ne: 'received' } };
+  await applyWorkingShop(req, scope);
+  let fromKey = null;
+  if (days) {
+    scope.dateIn = { $gte: new Date(now.getTime() - (days + 1) * 86400000) };
+    fromKey = dayKey(new Date(now.getTime() - (days - 1) * 86400000));
+  }
+  const orders = await LaundryOrder.find(scope)
+    .select('number customerName customerPhone status handover lines dateIn deliveryDate readyAt collectedAt express recordedByName')
+    .sort({ dateIn: -1 })
+    .limit(WORKED_ORDER_LIMIT)
+    .lean();
+  return fromKey ? orders.filter((o) => o.dateIn && dayKey(o.dateIn) >= fromKey) : orders;
+}
+
+const workedRange = (value) => (value === 'all' || WORKED_RANGE_DAYS[value] ? value : 'month');
+
+// GET /api/laundry/worked?range=today|week|month|all
+// Every clothing item on the list (including the ones nothing has been done to yet), with the pieces worked on, the orders and the value.
+async function workedItems(req, res, next) {
+  try {
+    const range = workedRange(req.query.range);
+    await seedItemsIfNeeded(req.businessId);
+    const catalogue = await LaundryItem.find({ business: req.businessId }).lean();
+    catalogue.sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base', numeric: true }));
+    const orders = await loadWorkedOrders(req, range);
+
+    const rows = new Map();
+    for (const it of catalogue) rows.set(it.key, { key: it.key, name: it.name, group: garmentGroup(it.name), pieces: 0, orders: 0, value: 0, inList: true });
+    for (const o of orders) {
+      const seen = new Set();
+      for (const l of o.lines || []) {
+        const name = String(l.itemName || '').trim();
+        if (!name) continue;
+        const k = keyOf(name);
+        let row = rows.get(k);
+        if (!row) {
+          row = { key: k, name, group: garmentGroup(name), pieces: 0, orders: 0, value: 0, inList: false };
+          rows.set(k, row);
+        }
+        row.pieces += l.quantity || 0;
+        row.value = round2(row.value + (l.quantity || 0) * (l.price || 0));
+        if (!seen.has(k)) {
+          seen.add(k);
+          row.orders += 1;
+        }
+      }
+    }
+    const items = [...rows.values()];
+    const totals = { shirts: 0, trousers: 0, other: 0, pieces: 0 };
+    for (const r of items) {
+      totals[r.group] += r.pieces;
+      totals.pieces += r.pieces;
+    }
+    res.json({ range, items, totals, orderCount: orders.length });
+  } catch (err) {
+    next(err);
+  }
+}
+
+// GET /api/laundry/worked/:key?range=...
+// One clothing item opened up: every piece of it that was worked on, with the order, customer, service, colour, stain, price and dates.
+async function workedItemDetail(req, res, next) {
+  try {
+    const range = workedRange(req.query.range);
+    const key = keyOf(String(req.params.key || ''));
+    if (!key) throw httpError(400, 'Choose an item.');
+    const orders = await loadWorkedOrders(req, range);
+
+    const rows = [];
+    const byService = {};
+    let pieces = 0;
+    let value = 0;
+    let name = '';
+    const orderIds = new Set();
+    for (const o of orders) {
+      for (const l of o.lines || []) {
+        if (keyOf(l.itemName || '') !== key) continue;
+        name = name || String(l.itemName).trim();
+        const quantity = l.quantity || 0;
+        const amount = round2(quantity * (l.price || 0));
+        pieces += quantity;
+        value = round2(value + amount);
+        orderIds.add(String(o._id));
+        byService[l.service || 'wash'] = (byService[l.service || 'wash'] || 0) + quantity;
+        rows.push({
+          orderId: String(o._id),
+          code: jobCode('L', o.number),
+          status: o.status,
+          handover: o.handover,
+          express: !!o.express,
+          customerName: o.customerName,
+          customerPhone: o.customerPhone,
+          receivedBy: o.recordedByName,
+          orderDate: o.dateIn,
+          deliveryDate: o.deliveryDate,
+          itemName: String(l.itemName || '').trim(),
+          quantity,
+          service: l.service || 'wash',
+          colour: l.colour || '',
+          stain: l.stain || '',
+          price: l.price || 0,
+          amount,
+          dateIn: l.dateIn || o.dateIn,
+          dateOut: l.dateOut || null,
+          remarks: l.remarks || '',
+        });
+      }
+    }
+    if (!name) {
+      const item = await LaundryItem.findOne({ business: req.businessId, key }).lean();
+      name = item ? item.name : key;
+    }
+    res.json({ range, key, name, group: garmentGroup(name), summary: { pieces, orders: orderIds.size, value, byService }, rows });
   } catch (err) {
     next(err);
   }
@@ -947,6 +1109,8 @@ async function deleteOrder(req, res, next) {
 
 module.exports = {
   overview,
+  workedItems,
+  workedItemDetail,
   listItems,
   createItem,
   updateItem,

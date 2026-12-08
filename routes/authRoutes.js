@@ -21,6 +21,7 @@ const {
   deleteMyAccount,
 } = require('../controllers/authController');
 const { forgotPassword, resetPassword } = require('../controllers/passwordResetController');
+const { googleAuth } = require('../controllers/googleAuthController');
 const { requestEmailChange, confirmEmailChange } = require('../controllers/emailChangeController');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { avatarUpload, coverUpload } = require('../config/cloudinary');
@@ -32,6 +33,8 @@ const router = express.Router();
 // (login has its own wrong-password limits inside the controller).
 router.post('/register', rateLimit({ windowMs: 60 * 60 * 1000, max: 10, message: 'Too many sign-ups from this connection. Please try again later.' }), registerBusiness);
 router.post('/login', login);
+// Continue with Google: the website sends the Google sign-in token; the server checks it and logs in (or creates) the account
+router.post('/google', rateLimit({ windowMs: 15 * 60 * 1000, max: 30 }), googleAuth);
 // Forgot password: no login needed (the person cannot log in), the emailed link is the proof
 router.post('/forgot-password', rateLimit({ windowMs: 15 * 60 * 1000, max: 10 }), forgotPassword);
 router.post('/reset-password', rateLimit({ windowMs: 15 * 60 * 1000, max: 20 }), resetPassword);

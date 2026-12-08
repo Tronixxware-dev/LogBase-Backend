@@ -67,14 +67,16 @@ async function businessOf(businessId) {
 
 async function registerBusiness(req, res, next) {
   try {
-    const { businessName, businessEmail, ownerName, ownerEmail, password } = req.body;
+    const { businessName, businessEmail, ownerName, password } = req.body;
 
-    if (!businessName || !businessEmail || !ownerName || !ownerEmail || !password) {
+    if (!businessName || !businessEmail || !ownerName || !password) {
       return res.status(400).json({ message: 'Missing required fields' });
     }
-    if ([businessName, businessEmail, ownerName, ownerEmail, password].some((v) => typeof v !== 'string')) {
+    if ([businessName, businessEmail, ownerName, password].some((v) => typeof v !== 'string')) {
       return res.status(400).json({ message: 'Missing required fields' });
     }
+    // There is one email: the business email is also the owner's login email.
+    const ownerEmail = businessEmail.trim();
     const weak = checkPassword(password, { email: String(ownerEmail), name: String(ownerName) });
     if (weak) return res.status(400).json({ message: weak });
 
@@ -87,9 +89,14 @@ async function registerBusiness(req, res, next) {
     if (!['free', 'starter', 'business'].includes(chosenPlan)) return res.status(400).json({ message: 'Choose a plan' });
     const chosenInterval = req.body.interval === 'yearly' ? 'yearly' : 'monthly';
 
-    const existingBusiness = await Business.findOne({ email: businessEmail.toLowerCase() });
+    const existingBusiness = await Business.findOne({ email: businessEmail.toLowerCase().trim() });
     if (existingBusiness) {
       return res.status(409).json({ message: 'A business with that email already exists' });
+    }
+    // the same email is the login, so it must not already belong to a person (a staff, or an agent)
+    const existingPerson = await User.findOne({ email: ownerEmail.toLowerCase() }).select('_id');
+    if (existingPerson) {
+      return res.status(409).json({ message: 'An account with that email already exists. Log in instead.' });
     }
 
     // an optional referral code: checked before anything is created, so a typing mistake is caught right away
